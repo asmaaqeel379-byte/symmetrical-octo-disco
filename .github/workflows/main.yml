@@ -34,27 +34,43 @@ jobs:
               Special = ([char[]](33..47) + [char[]](58..64) +
                          [char[]](91..96) + [char[]](123..126))
           }
+
           $rawPassword = @()
           $rawPassword += $charSet.Upper | Get-Random -Count 4
           $rawPassword += $charSet.Lower | Get-Random -Count 4
           $rawPassword += $charSet.Number | Get-Random -Count 4
           $rawPassword += $charSet.Special | Get-Random -Count 4
+
           $password = -join ($rawPassword | Sort-Object { Get-Random })
           $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+
           New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
           Add-LocalGroupMember -Group "Administrators" -Member "RDP"
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
 
-          echo "RDP_CREDS=User: RDP | Password: $password" >> $env:GITHUB_ENV
+          echo "RDP_USER=RDP" >> $env:GITHUB_ENV
+          echo "RDP_PASS=$password" >> $env:GITHUB_ENV
 
-      - name: Install NetBird
+      - name: Install Latest NetBird
         run: |
-          $nbUrl = "https://github.com/netbirdio/netbird/releases/latest/download/netbird_installer_windows_amd64.msi"
+          Write-Host "Fetching latest NetBird release..."
+
+          $releaseInfo = Invoke-RestMethod https://api.github.com/repos/netbirdio/netbird/releases/latest
+          $version = $releaseInfo.tag_name.TrimStart("v")
+
+          Write-Host "Latest version detected: $version"
+
+          $nbUrl = "https://github.com/netbirdio/netbird/releases/download/v$version/netbird_installer_${version}_windows_amd64.msi"
           $installerPath = "$env:TEMP\netbird.msi"
-          
-          Invoke-WebRequest -Uri $nbUrl -OutFile $installerPath
+
+          Write-Host "Downloading from: $nbUrl"
+
+          Invoke-WebRequest -Uri $nbUrl -OutFile $installerPath -UseBasicParsing
+
           Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
           Remove-Item $installerPath -Force
+
+          Write-Host "NetBird installed successfully."
 
       - name: Connect to NetBird Network
         run: |
@@ -65,19 +81,23 @@ jobs:
 
           & $netbird up --setup-key ${{ secrets.NETBIRD_SETUP_KEY }}
 
-          Start-Sleep -Seconds 10
+          Write-Host "Waiting for IP assignment..."
+          Start-Sleep -Seconds 15
 
-          $nbIP = & $netbird status --json | ConvertFrom-Json | Select-Object -ExpandProperty IP
+          $status = & $netbird status --json | ConvertFrom-Json
+          $nbIP = $status.IP
+
           if (-not $nbIP) {
               Write-Error "NetBird IP not assigned."
               exit 1
           }
 
           echo "NETBIRD_IP=$nbIP" >> $env:GITHUB_ENV
+          Write-Host "Assigned IP: $nbIP"
 
       - name: Verify RDP Accessibility
         run: |
-          Write-Host "NetBird IP: $env:NETBIRD_IP"
+          Write-Host "Testing RDP on $env:NETBIRD_IP"
 
           $testResult = Test-NetConnection -ComputerName $env:NETBIRD_IP -Port 3389
           if (-not $testResult.TcpTestSucceeded) {
@@ -85,15 +105,15 @@ jobs:
               exit 1
           }
 
-          Write-Host "TCP connectivity successful!"
+          Write-Host "RDP is reachable!"
 
       - name: Maintain Connection
         run: |
-          Write-Host "`n=== RDP ACCESS (NetBird) ==="
-          Write-Host "Address: $env:NETBIRD_IP"
-          Write-Host "Username: RDP"
-          Write-Host "Password: $(echo $env:RDP_CREDS)"
-          Write-Host "============================`n"
+          Write-Host "`n========== RDP ACCESS =========="
+          Write-Host "Address  : $env:NETBIRD_IP"
+          Write-Host "Username : $env:RDP_USER"
+          Write-Host "Password : $env:RDP_PASS"
+          Write-Host "=================================`n"
 
           while ($true) {
               Write-Host "[$(Get-Date)] RDP Active - Cancel workflow to terminate"
